@@ -137,6 +137,40 @@ how do you keep a unity build small
 
 ### Examples
 
+Korean lecture captions rarely contain a single `.` or `?`. Whisper still puts several sentences in one cue,
+so the ending heuristic and the pauses do the splitting:
+
+```console
+$ cat 강의.srt                      # before: run-on cues, no punctuation
+1
+00:00:00,000 --> 00:00:04,800
+오늘은 운영체제의 스케줄링에 대해 이야기하겠습니다 먼저 프로세스와 스레드의 차이부터 봅시다
+
+2
+00:00:07,800 --> 00:00:12,800
+프로세스는 독립된 메모리 공간을 가집니다 스레드는 같은 주소 공간을 공유하죠
+
+$ srt-vtt-clean 강의.srt -f srt    # after: one sentence per cue, times re-sliced
+1
+00:00:00,000 --> 00:00:02,645
+오늘은 운영체제의 스케줄링에 대해 이야기하겠습니다
+
+2
+00:00:02,645 --> 00:00:04,800
+먼저 프로세스와 스레드의 차이부터 봅시다
+
+3
+00:00:07,800 --> 00:00:10,483
+프로세스는 독립된 메모리 공간을 가집니다
+
+4
+00:00:10,483 --> 00:00:12,800
+스레드는 같은 주소 공간을 공유하죠
+```
+
+With `-f txt`, the 3-second silence between the two topics also starts a new paragraph
+(`오늘은 … 봅시다` / `프로세스는 … 공유하죠`).
+
 ```console
 # Readable notes from a YouTube auto-caption file
 srt-vtt-clean "how it's made.en.vtt" --title "How it's made" -o notes.md
