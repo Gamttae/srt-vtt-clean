@@ -95,6 +95,59 @@ _WORD = re.compile(r"[^\s]+")
 _PUNCT = re.compile(r"^[^\w\u00c0-\uffff]+|[^\w\u00c0-\uffff]+$")
 _SPACE = re.compile(r"\s+")
 
+#: Korean sentence-final endings, longest first. Whisper's Korean output often has
+#: no punctuation at all, so the sentence has to be recognised from its ending.
+_KO_ENDINGS = (
+    "습니다만",
+    "습니다",
+    "합니다",
+    "입니다",
+    "됩니다",
+    "십니다",
+    "더라고요",
+    "더라구요",
+    "는데요",
+    "거든요",
+    "잖아요",
+    "군요",
+    "네요",
+    "지요",
+    "니다",
+    "까요",
+    "구나",
+    "죠",
+    "까",
+    "네",
+    "다",
+    "요",
+)
+#: Shortest accumulated span the ending heuristic will cut at, in characters.
+KO_MIN_CHARS = 12
+#: ... and in words, so a two-word fragment is not cut apart.
+KO_MIN_TOKENS = 3
+#: Tokens that end in a listed ending but are nouns or fillers, not verbs.
+_KO_STOPWORDS = {
+    "다",
+    "요",
+    "네",
+    "예",
+    "까",
+    "죠",
+    "필요",
+    "중요",
+    "주요",
+    "고요",
+    "뭐",
+    "무슨",
+    "누구",
+    "어디",
+    "언제",
+    "왜",
+    "어떻게",
+}
+#: Stop accumulating cues into one sentence past this many characters.
+MAX_SENTENCE_CHARS = 400
+
 
 class CleanStats:
     """Counters accumulated while cleaning, reported in the summary."""
@@ -108,6 +161,7 @@ class CleanStats:
         self.characters_in = 0
         self.characters_out = 0
         self.words_out = 0
+        self.speakers: set[str] = set()
 
     def as_dict(self) -> dict:
         return {
@@ -119,33 +173,36 @@ class CleanStats:
             "characters_in": self.characters_in,
             "characters_out": self.characters_out,
             "words_out": self.words_out,
+            "speakers": sorted(self.speakers),
         }
 
 
 class Segment:
-    """A stretch of cleaned text with the time range it came from."""
+    """A stretch of cleaned text with the time range and speaker it came from."""
 
-    __slots__ = ("end", "start", "text")
+    __slots__ = ("end", "speaker", "start", "text")
 
-    def __init__(self, text: str, start: float, end: float) -> None:
+    def __init__(self, text: str, start: float, end: float, speaker: str | None = None) -> None:
         self.text = text
         self.start = start
         self.end = end
+        self.speaker = speaker
 
     def __repr__(self) -> str:  # pragma: no cover - debugging aid
-        return f"Segment({self.start:.3f}, {self.end:.3f}, {self.text!r})"
+        return f"Segment({self.start:.3f}, {self.end:.3f}, {self.speaker!r}, {self.text!r})"
 
 
 class Sentence:
-    __slots__ = ("end", "start", "text")
+    __slots__ = ("end", "speaker", "start", "text")
 
-    def __init__(self, text: str, start: float, end: float) -> None:
+    def __init__(self, text: str, start: float, end: float, speaker: str | None = None) -> None:
         self.text = text
         self.start = start
         self.end = end
+        self.speaker = speaker
 
     def __repr__(self) -> str:  # pragma: no cover - debugging aid
-        return f"Sentence({self.start:.3f}, {self.end:.3f}, {self.text!r})"
+        return f"Sentence({self.start:.3f}, {self.end:.3f}, {self.speaker!r}, {self.text!r})"
 
 
 class Paragraph:
@@ -157,6 +214,10 @@ class Paragraph:
     @property
     def text(self) -> str:
         return " ".join(sentence.text for sentence in self.sentences)
+
+    @property
+    def speaker(self) -> str | None:
+        return self.sentences[0].speaker if self.sentences else None
 
     @property
     def start(self) -> float:
@@ -227,10 +288,20 @@ def dedupe(
     segments: list[Segment] = []
     tail: list[str] = []
     last_token = ""
+    last_speaker: str | None = None
 
     for cue in cues:
         stats.cues += 1
         stats.characters_in += len(cue.text)
+        speaker = cue.speaker
+        if speaker is not None:
+            stats.speakers.add(speaker)
+            # Never dedupe across a speaker change: the same words from two
+            # people are two turns, not a rolling caption.
+            if last_speaker is not None and speaker != last_speaker:
+                tail = []
+                last_token = ""
+            last_speaker = speaker
         kept: list[str] = []
         for raw_line in cue.lines:
             line = raw_line
@@ -266,30 +337,36 @@ def dedupe(
         text = " ".join(kept).strip()
         if not text:
             continue
-        segments.append(Segment(text, cue.start, cue.end))
+        segments.append(Segment(text, cue.start, cue.end, speaker))
     stats.characters_out = len(" ".join(segment.text for segment in segments))
     stats.words_out = sum(len(segment.text.split()) for segment in segments)
     return segments
 
 
-def _split_sentences(text: str) -> list[str]:
+def _split_sentences(text: str, korean: bool = True) -> list[str]:
     tokens = text.split()
     if not tokens:
         return []
     sentences: list[str] = []
     current: list[str] = []
-    for token in tokens:
+    for index, token in enumerate(tokens):
         current.append(token)
         core = token.rstrip(_CLOSERS)
-        if not core or core[-1] not in _TERMINAL:
+        if not core:
             continue
-        word = _normalize_token(core)
-        if word in _ABBREVIATIONS or (len(word) == 1 and word.isalpha()):
-            continue
-        sentence = " ".join(current).strip()
-        if sentence:
-            sentences.append(sentence)
-        current = []
+        if core[-1] in _TERMINAL:
+            word = _normalize_token(core)
+            if word in _ABBREVIATIONS or (len(word) == 1 and word.isalpha()):
+                continue
+            sentence = " ".join(current).strip()
+            if sentence:
+                sentences.append(sentence)
+            current = []
+        elif korean and _korean_sentence_end(tokens, index, current):
+            sentence = " ".join(current).strip()
+            if sentence:
+                sentences.append(sentence)
+            current = []
     if current:
         remainder = " ".join(current).strip()
         if remainder:
@@ -297,24 +374,85 @@ def _split_sentences(text: str) -> list[str]:
     return sentences
 
 
-def to_sentences(segments: Sequence[Segment]) -> list[Sentence]:
-    """Split merged segments into sentences, sharing each segment's time by length."""
+def _korean_sentence_end(tokens: Sequence[str], index: int, current: Sequence[str]) -> bool:
+    """Guess a Korean sentence boundary from a verb ending plus length.
+
+    Whisper's Korean output commonly carries no ``.`` at all, so punctuation
+    alone leaves the whole transcript as one long run. An ending such as ``-다``,
+    ``-요``, ``-죠``, ``-까``, ``-네`` or ``-군요`` closes a sentence much more often
+    than not, but short words can end the same way (``필요``, ``중요``, ``네``), so
+    the cut needs a minimum span, a minimum word count, and a stoplist.
+    """
+    if index == 0:
+        return False
+    core = _normalize_token(tokens[index].rstrip(_CLOSERS))
+    if len(core) < 3 or core in _KO_STOPWORDS:
+        return False
+    if not core.endswith(_KO_ENDINGS):
+        return False
+    if len(current) < KO_MIN_TOKENS:
+        return False
+    return len(" ".join(current)) >= KO_MIN_CHARS
+
+
+def _ends_with_terminal(text: str) -> bool:
+    tokens = text.split()
+    return bool(tokens) and _is_terminal(tokens[-1])
+
+
+def to_sentences(
+    segments: Sequence[Segment],
+    pause_split: float = 1.5,
+    korean: bool = True,
+) -> list[Sentence]:
+    """Split the segments into sentences, sharing time by length.
+
+    Cues are accumulated into one buffer until a sentence-ending punctuation
+    mark, a pause of ``pause_split`` seconds or more, or a speaker change, so a
+    sentence may span several short subtitle cues. A cue without any punctuation
+    (the normal Korean Whisper case) is still split by the Korean ending
+    heuristic in :func:`_split_sentences`.
+    """
     sentences: list[Sentence] = []
-    for segment in segments:
-        parts = _split_sentences(segment.text)
+    buffer: list[str] = []
+    start = 0.0
+    end = 0.0
+    speaker: str | None = None
+
+    def flush() -> None:
+        nonlocal buffer
+        text = " ".join(buffer).strip()
+        buffer = []
+        if not text:
+            return
+        parts = _split_sentences(text, korean=korean)
         if not parts:
-            continue
+            return
         if len(parts) == 1:
-            sentences.append(Sentence(parts[0], segment.start, segment.end))
-            continue
-        span = max(segment.end - segment.start, 0.0)
+            sentences.append(Sentence(parts[0], start, end, speaker))
+            return
+        span = max(end - start, 0.0)
         weights = [max(len(part), 1) for part in parts]
         total = float(sum(weights))
-        cursor = segment.start
+        cursor = start
         for part, weight in zip(parts, weights):
             share = span * weight / total
-            sentences.append(Sentence(part, cursor, cursor + share))
+            sentences.append(Sentence(part, cursor, cursor + share, speaker))
             cursor += share
+
+    for segment in segments:
+        if buffer and (segment.speaker != speaker or segment.start - end >= pause_split):
+            flush()
+        if not buffer:
+            start = segment.start
+            end = segment.end
+            speaker = segment.speaker
+        buffer.append(segment.text)
+        end = segment.end
+        joined = " ".join(buffer)
+        if _ends_with_terminal(joined) or len(joined) >= MAX_SENTENCE_CHARS:
+            flush()
+    flush()
     return sentences
 
 
@@ -323,13 +461,17 @@ def group_paragraphs(
     max_gap: float = 2.0,
     max_sentences: int = 4,
 ) -> list[Paragraph]:
-    """Group sentences into paragraphs, breaking on pauses and length."""
+    """Group sentences into paragraphs, breaking on speaker, pause and length."""
     paragraphs: list[Paragraph] = []
     current: list[Sentence] = []
     for sentence in sentences:
         if current:
             gap = sentence.start - current[-1].end
-            if gap > max_gap or len(current) >= max_sentences:
+            if (
+                gap > max_gap
+                or len(current) >= max_sentences
+                or sentence.speaker != current[-1].speaker
+            ):
                 paragraphs.append(Paragraph(current))
                 current = []
         current.append(sentence)

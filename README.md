@@ -9,7 +9,9 @@ Auto-generated subtitles are not text. YouTube's rolling captions repeat the pre
 line at the head of every cue, `[Music]` and `[Applause]` tags break sentences in half,
 and Whisper gives you one line every three seconds with no paragraphs anywhere. This
 tool removes the repeats, drops the noise tags, joins the fragments back into sentences
-and paragraphs, and writes plain text, timestamped Markdown, or a clean SRT.
+and paragraphs, keeps the `<v Speaker>` names from WebVTT interviews, and writes plain
+text, timestamped Markdown, or a clean SRT. Korean transcripts without a single
+punctuation mark still come out as sentences, from the verb endings and the pauses.
 
 No dependencies. One file in, one file out.
 
@@ -66,7 +68,10 @@ srt-vtt-clean [FILE ...] [options]
 
 `FILE` may be `.srt` or `.vtt`, in any language and in UTF-8, UTF-16 or CP949
 (Korean Windows) encoding. `-` reads standard input. With several files, they are
-concatenated in order and later files are shifted so the timeline continues.
+concatenated into one timeline: a file that restarts at 0:00 (one recording per file)
+is shifted to follow the previous one, a file whose timestamps already lie later (the
+whole video's clock) keeps them, and a file that overlaps the previous one is shifted
+past its end with a warning instead of quietly stacking two clocks.
 
 | Option | Default | Meaning |
 | --- | --- | --- |
@@ -74,6 +79,8 @@ concatenated in order and later files are shifted so the timeline continues.
 | `-o`, `--output FILE` | stdout | Write here instead of stdout. |
 | `--keep-tags` | off | Keep `[Music]`, `[박수]`, `(applause)` and similar tags. |
 | `--no-dedupe` | off | Keep repeated caption lines (only tags and blank lines are cleaned). |
+| `--no-speakers` | off | Drop `<v Speaker>` labels instead of writing `Speaker:` in the output. |
+| `--pause-split SEC` | `1.5` | A pause this long ends a sentence even without punctuation (`0` disables it). |
 | `--max-gap SEC` | `2.0` | A pause longer than this starts a new paragraph. |
 | `--max-sentences N` | `4` | Sentences per paragraph (`0` = one paragraph). |
 | `--width N` | no wrap | Wrap txt/md paragraphs at N columns. |
@@ -96,12 +103,23 @@ the text.
 **[00:10]** that alone halves most builds numbers in the next video
 ```
 
+When the source has a WebVTT voice, the speaker is bold right after the timestamp:
+`**[00:01]** **Anna:** Welcome to the panel.`
+
 `txt` — plain paragraphs separated by a blank line:
 
 ```text
 everyone asks me how do you keep a unity build small so the first thing is textures and audio you cut what you never load
 
 that alone halves most builds numbers in the next video
+```
+
+With a WebVTT voice, the speaker leads the paragraph:
+
+```text
+Anna: Welcome to the panel. Today we talk about canvas DPI.
+
+Ben: Thanks Anna. The first thing is the backing store.
 ```
 
 `srt` — a clean subtitle file: one cue per sentence, no duplicated lines, no tags,
@@ -126,6 +144,9 @@ srt-vtt-clean "how it's made.en.vtt" --title "How it's made" -o notes.md
 # Whisper Korean lecture, one paragraph per topic, wrapped at 90 columns
 srt-vtt-clean 강의.srt -f txt --width 90 --max-gap 3 -o 강의.txt
 
+# Interview recorded as separate parts, with two speakers
+srt-vtt-clean part1.vtt part2.vtt -f md -o interview.md
+
 # Clean subtitles to re-upload, keeping the original timeline
 srt-vtt-clean raw.srt -f srt -o clean.srt
 
@@ -140,7 +161,8 @@ cat captions.en.vtt | srt-vtt-clean - -f txt
 
 1. **Parse.** SRT blocks with indexes, WebVTT with `NOTE`, `STYLE` and cue settings,
    `<c>`, `<v Speaker>` and inline `<00:00:01.000>` tags, HTML entities, BOM, CRLF,
-   `MM:SS.mmm` timestamps.
+   `MM:SS.mmm` timestamps. A `<v Anna>` voice becomes the cue's speaker; a cue that
+   carries two voices is split into two cues with the same timing.
 2. **Strip noise tags.** Bracketed annotations that only describe sound — `[Music]`,
    `[Applause]`, `[웃음소리]`, `(music)` — are removed with their whole line if nothing
    else is left. Text that merely contains brackets, such as `See [Figure 2]`, is kept.
@@ -148,12 +170,18 @@ cat captions.en.vtt | srt-vtt-clean - -f txt
    The longest shared run of words is dropped, so a cue that repeats the previous one
    (YouTube) or the previous one plus a few new words (rolling captions) contributes only
    the new words. Whole repeated cues disappear. A one-word match is ignored right after
-   a sentence ends, so `Thank you.` followed by `Thank you all so much.` keeps both.
+   a sentence ends, so `Thank you.` followed by `Thank you all so much.` keeps both. A
+   speaker change stops the matching, so the same words from two people stay two turns.
 4. **Sentences.** Text is split on `.`, `!`, `?`, `…`, `。`, `！`, `？` while respecting
-   abbreviations (`Dr.`, `e.g.`, `Mr.`) and decimals. Each sentence inherits a slice of
-   its cue's time range, proportional to its length.
-5. **Paragraphs.** A pause longer than `--max-gap`, or `--max-sentences` sentences,
-   starts a new paragraph.
+   abbreviations (`Dr.`, `e.g.`, `Mr.`) and decimals. Cues are first joined until a
+   sentence ends or a pause of `--pause-split` seconds or more interrupts, so a sentence
+   may span several short cues. When there is no punctuation at all — the normal
+   Whisper Korean case — a Korean verb ending (`-니다`, `-습니다`, `-요`, `-죠`, `-까`,
+   `-네`, `-군요`, …) after at least three words and twelve characters also ends the
+   sentence. Each sentence inherits a slice of the time it covers, proportional to its
+   length.
+5. **Paragraphs.** A pause longer than `--max-gap`, `--max-sentences` sentences, or a
+   change of speaker starts a new paragraph.
 
 ## Python
 
@@ -164,19 +192,26 @@ from srt_vtt_clean.render import render_markdown
 
 cues = parse(open("talk.vtt", encoding="utf-8").read(), "talk.vtt")
 segments = dedupe(cues)
-sentences = to_sentences(segments)
+sentences = to_sentences(segments, pause_split=1.5)
 paragraphs = group_paragraphs(sentences, max_gap=2.0, max_sentences=4)
 print(render_markdown(paragraphs, title="talk"))
 ```
+
+`Paragraph.speaker`, `Sentence.speaker` and `CleanStats.speakers` carry the WebVTT
+voice names; pass `speakers=False` to the renderers to leave them out.
 
 ## Limits
 
 - De-duplication is word based. A caption that is rewritten rather than repeated (some
   live translators) is kept as written; run with `--no-dedupe` if you see it eating
   words.
-- Unpunctuated input cannot become real sentences. The text still joins into paragraphs,
-  but the sentence count reflects the caption fragments.
-- Times are re-sliced between sentences of a single cue, not re-aligned to the audio.
+- Korean sentence detection is a heuristic: an ending after a short fragment or inside
+  a listed noun (`필요`, `중요`) is not treated as a sentence end, and a sentence that
+  ends in a form outside the list joins the next one. Pauses do the rest of the work;
+  `--pause-split` tunes how much silence counts.
+- Times are re-sliced between sentences, not re-aligned to the audio. Overlapping or
+  reversed timestamps are repaired (a cue gets 0.5s, out-of-order cues are sorted) and
+  reported on stderr rather than passed through silently.
 
 ## License
 

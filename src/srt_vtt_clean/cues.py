@@ -57,9 +57,9 @@ def timestamp_span(start: float, end: float, force_hours: bool = False) -> str:
 
 
 class Cue:
-    """One subtitle cue: an id, a time range, and its text lines."""
+    """One subtitle cue: an id, a time range, its text lines and its speaker."""
 
-    __slots__ = ("end", "index", "lines", "start")
+    __slots__ = ("end", "index", "lines", "speaker", "start")
 
     def __init__(
         self,
@@ -67,11 +67,13 @@ class Cue:
         end: float,
         lines: list[str] | None = None,
         index: str | None = None,
+        speaker: str | None = None,
     ) -> None:
         self.start = start
         self.end = end
         self.lines = list(lines or [])
         self.index = index
+        self.speaker = speaker
 
     @property
     def text(self) -> str:
@@ -82,7 +84,7 @@ class Cue:
         return max(self.end - self.start, 0.0)
 
     def __repr__(self) -> str:  # pragma: no cover - debugging aid
-        return f"Cue({self.start:.3f}, {self.end:.3f}, {self.text!r})"
+        return f"Cue({self.start:.3f}, {self.end:.3f}, {self.speaker!r}, {self.text!r})"
 
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, Cue):

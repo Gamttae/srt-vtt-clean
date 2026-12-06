@@ -112,6 +112,29 @@ class VttTests(unittest.TestCase):
         self.assertEqual(len(cues), 1)
         self.assertEqual(cues[0].lines, [])
 
+    def test_voice_spans_become_speakers(self):
+        text = (
+            "WEBVTT\n\n"
+            "00:00:01.000 --> 00:00:02.000\n"
+            "<v Anna>Hello there.\n\n"
+            "00:00:02.000 --> 00:00:03.000\n"
+            "<v.loud Ben>Hi Anna.\n"
+        )
+        cues = parse_vtt(text)
+        self.assertEqual([cue.speaker for cue in cues], ["Anna", "Ben"])
+        self.assertEqual(cues[0].lines, ["Hello there."])
+        self.assertEqual(cues[1].lines, ["Hi Anna."])
+
+    def test_two_voices_in_one_cue_are_split(self):
+        text = "WEBVTT\n\n00:00:01.000 --> 00:00:03.000\n<v Anna>Hello there.\n<v Ben>Hi Anna.\n"
+        cues = parse_vtt(text)
+        self.assertEqual([cue.speaker for cue in cues], ["Anna", "Ben"])
+        self.assertEqual([cue.lines for cue in cues], [["Hello there."], ["Hi Anna."]])
+        self.assertEqual(cues[0].start, cues[1].start)
+
+    def test_cue_without_voice_has_no_speaker(self):
+        self.assertIsNone(parse_vtt(VTT)[0].speaker)
+
 
 class DetectionTests(unittest.TestCase):
     def test_vtt_signature_wins(self):

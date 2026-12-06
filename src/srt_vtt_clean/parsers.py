@@ -8,6 +8,7 @@ import re
 from .cues import Cue, TimestampError, parse_timestamp
 
 _HTML_TAG = re.compile(r"<[^<>]*>")
+_VOICE = re.compile(r"^<v(?P<classes>\.[^\s>]*)?\s+(?P<name>[^>]*)>(?P<text>.*)$")
 _ASS_OVERRIDE = re.compile(r"\{\\[^}]*\}")
 _BLANK_LINE = re.compile(r"\n[ \t]*\n")
 _TIMING = re.compile(r"^\s*(?P<start>[0-9:.,]+)\s*-->\s*(?P<end>[0-9:.,]+)")
@@ -64,6 +65,40 @@ def _split_blocks(text: str) -> list[list[str]]:
     return blocks
 
 
+def _speaker_cues(cue: Cue) -> list[Cue]:
+    """Split a cue into one cue per WebVTT voice span (``<v Anna>``).
+
+    A cue normally carries one voice, but YouTube and Whisper occasionally put two
+    speakers into one cue; splitting them here keeps the speaker attached to the
+    text instead of dropping it with the tag.
+    """
+    runs: list[tuple[str | None, list[str]]] = []
+    for raw in cue.lines:
+        match = _VOICE.match(raw.strip())
+        speaker = runs[-1][0] if runs else None
+        if match:
+            speaker = match.group("name").strip() or None
+            raw = match.group("text")
+        cleaned = _clean_markup(raw)
+        if not cleaned:
+            continue
+        if runs and runs[-1][0] == speaker:
+            runs[-1][1].append(cleaned)
+        else:
+            runs.append((speaker, [cleaned]))
+    if not runs:
+        cue.lines = []
+        cue.speaker = None
+        return [cue]
+    if len(runs) == 1:
+        cue.lines = runs[0][1]
+        cue.speaker = runs[0][0]
+        return [cue]
+    return [
+        Cue(cue.start, cue.end, lines, index=cue.index, speaker=speaker) for speaker, lines in runs
+    ]
+
+
 def parse_srt(text: str) -> list[Cue]:
     """Parse SubRip text into cues. Unreadable blocks are skipped."""
     cues: list[Cue] = []
@@ -74,7 +109,7 @@ def parse_srt(text: str) -> list[Cue]:
         cue.lines = [line for line in (_clean_markup(raw) for raw in cue.lines) if line]
         if cue.index is not None and not cue.index.strip().isdigit():
             cue.index = None
-        cues.append(cue)
+        cues.extend(_speaker_cues(cue))
     return cues
 
 
@@ -98,9 +133,7 @@ def parse_vtt(text: str) -> list[Cue]:
         cue = _cue_from_block(block)
         if cue is None:
             continue
-        cue.lines = [_clean_markup(line) for line in cue.lines]
-        cue.lines = [line for line in cue.lines if line]
-        cues.append(cue)
+        cues.extend(_speaker_cues(cue))
     return cues
 
 

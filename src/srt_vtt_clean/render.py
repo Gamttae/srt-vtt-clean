@@ -21,9 +21,21 @@ def _fill(text: str, width: int) -> str:
     )
 
 
-def render_txt(paragraphs: Sequence[Paragraph], width: int = 0) -> str:
-    """Plain paragraphs separated by a blank line."""
-    blocks = [_fill(paragraph.text, width) for paragraph in paragraphs if paragraph.text]
+def _speaker_prefix(speaker: str | None, speakers: bool, bold: bool = False) -> str:
+    if not speakers or not speaker:
+        return ""
+    if bold:
+        return f"**{speaker}:** "
+    return f"{speaker}: "
+
+
+def render_txt(paragraphs: Sequence[Paragraph], width: int = 0, speakers: bool = True) -> str:
+    """Plain paragraphs separated by a blank line, ``Speaker:`` when labeled."""
+    blocks = [
+        _fill(_speaker_prefix(paragraph.speaker, speakers) + paragraph.text, width)
+        for paragraph in paragraphs
+        if paragraph.text
+    ]
     if not blocks:
         return ""
     return "\n\n".join(blocks) + "\n"
@@ -34,6 +46,7 @@ def render_markdown(
     title: str | None = None,
     width: int = 0,
     force_hours: bool = False,
+    speakers: bool = True,
 ) -> str:
     """Timestamped Markdown: one paragraph per line, prefixed with its start time."""
     lines = []
@@ -44,15 +57,15 @@ def render_markdown(
         if not paragraph.text:
             continue
         stamp = format_clock(paragraph.start, force_hours)
-        body = paragraph.text
+        body = _speaker_prefix(paragraph.speaker, speakers, bold=True) + paragraph.text
         if width > 0:
-            body = " ".join(_fill(paragraph.text, width).splitlines())
+            body = " ".join(_fill(body, width).splitlines())
         lines.append(f"**[{stamp}]** {body}")
         lines.append("")
     return "\n".join(lines).rstrip("\n") + "\n" if lines else ""
 
 
-def render_srt(sentences: Sequence[Sentence], max_chars: int = 84) -> str:
+def render_srt(sentences: Sequence[Sentence], max_chars: int = 84, speakers: bool = True) -> str:
     """A clean SRT: one cue per sentence, no duplicates, wrapped for reading."""
     blocks = []
     index = 0
@@ -62,20 +75,21 @@ def render_srt(sentences: Sequence[Sentence], max_chars: int = 84) -> str:
         index += 1
         start = format_srt_time(sentence.start)
         end = format_srt_time(max(sentence.end, sentence.start + 0.2))
+        text = _speaker_prefix(sentence.speaker, speakers) + sentence.text
         if max_chars > 0:
-            body = "\n".join(textwrap.wrap(sentence.text, width=max_chars) or [sentence.text])
+            body = "\n".join(textwrap.wrap(text, width=max_chars) or [text])
         else:
-            body = sentence.text
+            body = text
         blocks.append(f"{index}\n{start} --> {end}\n{body}")
     if not blocks:
         return ""
     return "\n\n".join(blocks) + "\n"
 
 
-def render_cues(cues: Sequence[Cue]) -> str:
+def render_cues(cues: Sequence[Cue], speakers: bool = True) -> str:
     """Write cues back out as SRT, for ``--format srt`` on already-clean input."""
     sentences = [Sentence(cue.text, cue.start, cue.end) for cue in cues if cue.text]
-    return render_srt(sentences)
+    return render_srt(sentences, speakers=speakers)
 
 
 def _percent(part: int, whole: int) -> str:
@@ -116,6 +130,12 @@ def render_summary(
         rows.append(("blank lines", f"{stats.empty_lines:,} dropped"))
     rows.append(("sentences", f"{sentences:,}"))
     rows.append(("paragraphs", f"{paragraphs:,}"))
+    if stats.speakers:
+        speaker_names = sorted(stats.speakers)
+        shown = ", ".join(speaker_names[:3]) + (
+            f" +{len(speaker_names) - 3}" if len(speaker_names) > 3 else ""
+        )
+        rows.append(("speakers", f"{len(speaker_names)} ({shown})"))
     delta = stats.characters_in - stats.characters_out
     rows.append(
         (

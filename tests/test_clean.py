@@ -127,6 +127,89 @@ class SentenceTests(unittest.TestCase):
         self.assertEqual(len(sentences), 2)
 
 
+class SpeakerTests(unittest.TestCase):
+    def test_speaker_reaches_segments_and_sentences(self):
+        cues = [
+            Cue(0, 2, ["Hello there."], speaker="Anna"),
+            Cue(2, 4, ["Hi Anna."], speaker="Ben"),
+        ]
+        segments = dedupe(cues)
+        self.assertEqual([segment.speaker for segment in segments], ["Anna", "Ben"])
+        sentences = to_sentences(segments)
+        self.assertEqual([sentence.speaker for sentence in sentences], ["Anna", "Ben"])
+
+    def test_speaker_change_is_not_deduped_as_a_repeat(self):
+        cues = [
+            Cue(0, 1, ["Thank you."], speaker="Anna"),
+            Cue(1.1, 2, ["Thank you."], speaker="Ben"),
+        ]
+        self.assertEqual(len(to_sentences(dedupe(cues))), 2)
+
+    def test_speaker_change_breaks_paragraphs(self):
+        sentences = to_sentences(
+            dedupe(
+                [
+                    Cue(0, 2, ["First speaker here."], speaker="Anna"),
+                    Cue(2, 4, ["Second speaker here."], speaker="Ben"),
+                ]
+            )
+        )
+        paragraphs = group_paragraphs(sentences, max_gap=30, max_sentences=10)
+        self.assertEqual([paragraph.speaker for paragraph in paragraphs], ["Anna", "Ben"])
+
+    def test_stats_collect_speaker_names(self):
+        stats = CleanStats()
+        dedupe(
+            [
+                Cue(0, 1, ["a"], speaker="Anna"),
+                Cue(1, 2, ["b"], speaker="Ben"),
+                Cue(2, 3, ["c"], speaker="Anna"),
+            ],
+            stats,
+        )
+        self.assertEqual(sorted(stats.speakers), ["Anna", "Ben"])
+        self.assertEqual(stats.as_dict()["speakers"], ["Anna", "Ben"])
+
+
+class KoreanSentenceTests(unittest.TestCase):
+    def test_unpunctuated_text_splits_on_a_verb_ending(self):
+        text = (
+            "안녕하세요 여러분 오늘은 빌드 크기 이야기를 하려고 합니다 "
+            "그래서 먼저 프로젝트 구조를 살펴보겠습니다"
+        )
+        sentences = to_sentences(dedupe([cue(0, 10, text)]))
+        self.assertEqual(len(sentences), 2)
+        self.assertTrue(sentences[0].text.endswith("합니다"))
+
+    def test_short_fragments_are_not_cut(self):
+        sentences = to_sentences(dedupe([cue(0, 2, "네 좋아요")]))
+        self.assertEqual([sentence.text for sentence in sentences], ["네 좋아요"])
+
+    def test_noun_ending_is_not_a_sentence_end(self):
+        sentences = to_sentences(dedupe([cue(0, 3, "오늘 준비물은 정말 필요")]))
+        self.assertEqual(len(sentences), 1)
+
+    def test_pause_splits_unpunctuated_sentences(self):
+        def run(pause):
+            cues = [cue(0, 2, "첫 번째 부분"), cue(5, 7, "두 번째 부분")]
+            return to_sentences(dedupe(cues), pause_split=pause)
+
+        self.assertEqual(len(run(1.5)), 2)
+        self.assertEqual(len(run(10)), 1)
+
+    def test_short_cues_are_joined_into_one_sentence(self):
+        sentences = to_sentences(
+            dedupe(
+                [
+                    cue(0, 1.5, "안녕하세요 여러분"),
+                    cue(1.5, 3, "오늘은 빌드 크기를 이야기합니다"),
+                ]
+            )
+        )
+        self.assertEqual(len(sentences), 1)
+        self.assertIn("오늘은 빌드 크기를", sentences[0].text)
+
+
 class ParagraphTests(unittest.TestCase):
     def test_breaks_on_long_pause(self):
         sentences = to_sentences(

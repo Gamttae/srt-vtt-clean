@@ -11,7 +11,7 @@ import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from unittest import mock
 
-from srt_vtt_clean.cli import main
+from srt_vtt_clean.cli import _load, main
 
 SRT = """1
 00:00:01,000 --> 00:00:03,000
@@ -135,6 +135,94 @@ class CliTests(unittest.TestCase):
         _, narrow, _ = run([spaced, "-f", "txt", "--max-gap", "1", "--no-summary"])
         self.assertEqual(wide, "First part. Second part.\n")
         self.assertEqual(narrow, "First part.\n\nSecond part.\n")
+
+    def test_speakers_are_written_and_can_be_dropped(self):
+        vtt = os.path.join(self.tmp.name, "panel.vtt")
+        with open(vtt, "w", encoding="utf-8") as handle:
+            handle.write(
+                "WEBVTT\n\n"
+                "00:00:01.000 --> 00:00:03.000\n<v Anna>Hello there.\n\n"
+                "00:00:03.000 --> 00:00:05.000\n<v Ben>Hi Anna.\n"
+            )
+        code, out, err = run([vtt, "-f", "txt", "--no-summary"])
+        self.assertEqual(code, 0)
+        self.assertIn("Anna: Hello there.", out)
+        self.assertIn("Ben: Hi Anna.", out)
+
+        _, plain, _ = run([vtt, "-f", "txt", "--no-speakers", "--no-summary"])
+        self.assertNotIn("Anna:", plain)
+
+        _, _, err = run([vtt, "-f", "txt"])
+        self.assertIn("speakers", err)
+        self.assertIn("Anna, Ben", err)
+
+
+class TimelineTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+
+    def write(self, name, text):
+        path = os.path.join(self.tmp.name, name)
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        return path
+
+    @staticmethod
+    def srt(*cues):
+        blocks = []
+        for index, (start, end, text) in enumerate(cues, 1):
+            blocks.append(f"{index}\n{start} --> {end}\n{text}")
+        return "\n\n".join(blocks) + "\n"
+
+    def test_a_file_that_restarts_at_zero_is_appended(self):
+        first = self.write("a.srt", self.srt(("00:00:00,000", "00:00:02,000", "one")))
+        second = self.write("b.srt", self.srt(("00:00:00,000", "00:00:01,000", "two")))
+        cues, _, _, warnings = _load([first, second])
+        self.assertEqual([cue.start for cue in cues], [0.0, 2.0])
+        self.assertEqual([cue.text for cue in cues], ["one", "two"])
+        self.assertEqual(warnings, [])
+
+    def test_absolute_timestamps_are_kept(self):
+        first = self.write("a.srt", self.srt(("00:00:00,000", "00:00:02,000", "one")))
+        second = self.write("b.srt", self.srt(("00:00:05,000", "00:00:06,000", "two")))
+        cues, _, _, warnings = _load([first, second])
+        self.assertEqual([cue.start for cue in cues], [0.0, 5.0])
+        self.assertEqual(warnings, [])
+
+    def test_overlapping_file_is_shifted_and_warned(self):
+        first = self.write("a.srt", self.srt(("00:00:00,000", "00:00:10,000", "one")))
+        second = self.write("b.srt", self.srt(("00:00:08,000", "00:00:12,000", "two")))
+        cues, _, _, warnings = _load([first, second])
+        self.assertEqual([cue.start for cue in cues], [0.0, 10.0])
+        self.assertTrue(any("overlap" in message for message in warnings))
+
+    def test_inverted_cue_is_extended(self):
+        path = self.write("bad.srt", self.srt(("00:00:05,000", "00:00:03,000", "backwards")))
+        cues, _, _, warnings = _load([path])
+        self.assertEqual(cues[0].start, 5.0)
+        self.assertGreater(cues[0].end, cues[0].start)
+        self.assertTrue(any("before their start" in message for message in warnings))
+
+    def test_out_of_order_cues_are_sorted(self):
+        path = self.write(
+            "shuffled.srt",
+            self.srt(
+                ("00:00:10,000", "00:00:11,000", "later"),
+                ("00:00:01,000", "00:00:02,000", "earlier"),
+            ),
+        )
+        cues, _, _, warnings = _load([path])
+        self.assertEqual([cue.text for cue in cues], ["earlier", "later"])
+        self.assertTrue(any("out of order" in message for message in warnings))
+
+    def test_cli_prints_the_warning(self):
+        first = self.write("a.srt", self.srt(("00:00:00,000", "00:00:10,000", "one")))
+        second = self.write("b.srt", self.srt(("00:00:08,000", "00:00:12,000", "two")))
+        code, _, err = run([first, second, "-f", "txt", "--no-summary"])
+        self.assertEqual(code, 0)
+        self.assertIn("warning:", err)
+        self.assertIn("overlap", err)
 
 
 if __name__ == "__main__":

@@ -84,6 +84,35 @@ class SrtTests(unittest.TestCase):
         self.assertEqual(render_srt([]), "")
 
 
+class SpeakerRenderTests(unittest.TestCase):
+    def paragraphs(self):
+        cues = [
+            Cue(0, 2, ["Hello there."], speaker="Anna"),
+            Cue(2, 4, ["Hi Anna."], speaker="Ben"),
+        ]
+        stats = CleanStats()
+        sentences = to_sentences(dedupe(cues, stats))
+        return group_paragraphs(sentences, max_gap=30, max_sentences=10)
+
+    def test_txt_prefixes_the_speaker(self):
+        self.assertEqual(render_txt(self.paragraphs()), "Anna: Hello there.\n\nBen: Hi Anna.\n")
+
+    def test_markdown_keeps_the_timestamp(self):
+        body = render_markdown(self.paragraphs(), title="Talk")
+        self.assertIn("**[00:00]** **Anna:** Hello there.", body)
+        self.assertIn("**[00:02]** **Ben:** Hi Anna.", body)
+
+    def test_srt_prefixes_the_speaker(self):
+        sentences = to_sentences(dedupe([Cue(0, 2, ["Hello there."], speaker="Anna")]))
+        self.assertIn("Anna: Hello there.", render_srt(sentences))
+
+    def test_speakers_can_be_turned_off(self):
+        paragraphs = self.paragraphs()
+        body = render_txt(paragraphs, speakers=False)
+        self.assertNotIn("Anna:", body)
+        self.assertEqual(body, "Hello there.\n\nHi Anna.\n")
+
+
 class SummaryTests(unittest.TestCase):
     def test_reports_counts_and_reduction(self):
         stats, sentences, paragraphs = pipeline(
@@ -104,6 +133,23 @@ class SummaryTests(unittest.TestCase):
         self.assertIn("repeated", out)
         self.assertIn("noise tags    1 removed", out)
         self.assertIn("Wrote out.md", out)
+
+    def test_lists_speakers(self):
+        stats = CleanStats()
+        stats.speakers = {"Anna", "Ben"}
+        out = render_summary(
+            "0.1.1",
+            ["panel.vtt"],
+            ["vtt"],
+            cues=2,
+            span=4.0,
+            stats=stats,
+            sentences=2,
+            paragraphs=2,
+            output=None,
+        )
+        self.assertIn("speakers", out)
+        self.assertIn("2 (Anna, Ben)", out)
 
     def test_stdout_and_elapsed(self):
         stats = CleanStats()
