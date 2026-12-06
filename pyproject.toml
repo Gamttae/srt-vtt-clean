@@ -1,0 +1,65 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "srt-vtt-clean"
+version = "0.1.0"
+description = "Turn Whisper and YouTube auto-captions into clean, readable transcripts"
+readme = "README.md"
+requires-python = ">=3.9"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Tae-kyung" }]
+keywords = [
+    "subtitles",
+    "srt",
+    "vtt",
+    "webvtt",
+    "transcript",
+    "whisper",
+    "captions",
+    "youtube",
+    "dedupe",
+    "cli",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Topic :: Multimedia :: Video",
+    "Topic :: Text Processing",
+    "Topic :: Utilities",
+    "Typing :: Typed",
+]
+dependencies = []
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "ruff>=0.6"]
+
+[project.scripts]
+srt-vtt-clean = "srt_vtt_clean.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/Gamttae/srt-vtt-clean"
+Issues = "https://github.com/Gamttae/srt-vtt-clean/issues"
+Source = "https://github.com/Gamttae/srt-vtt-clean"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+srt_vtt_clean = ["py.typed"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py39"
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "B", "UP", "RUF"]

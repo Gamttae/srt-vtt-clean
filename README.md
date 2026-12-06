@@ -1,0 +1,181 @@
+# srt-vtt-clean
+
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-blue.svg)](pyproject.toml)
+
+Turn Whisper output and YouTube auto-captions into transcripts you can actually read.
+
+Auto-generated subtitles are not text. YouTube's rolling captions repeat the previous
+line at the head of every cue, `[Music]` and `[Applause]` tags break sentences in half,
+and Whisper gives you one line every three seconds with no paragraphs anywhere. This
+tool removes the repeats, drops the noise tags, joins the fragments back into sentences
+and paragraphs, and writes plain text, timestamped Markdown, or a clean SRT.
+
+No dependencies. One file in, one file out.
+
+```console
+$ srt-vtt-clean lecture.vtt -o lecture.md
+lecture.vtt
+  1 source, 1,284 cues, 24:03 of audio, 0.03s
+
+  format        VTT
+  lines read    3,912
+  repeated      1,712 lines removed (43.8%)
+  noise tags    37 removed
+  blank lines   214 dropped
+  sentences     412
+  paragraphs    96
+  characters    58,349 -> 24,118  (-58.7%)
+  words         4,208
+
+Wrote lecture.md
+```
+
+## Why
+
+Everything downstream of a transcript is easier when the transcript reads like writing:
+summary, search, subtitles for a re-upload, a blog post, notes. Raw auto-captions have
+the right words in the wrong shape — each cue overlaps the one before it, so naive
+concatenation duplicates about half the text, and every cue becomes its own line.
+
+Cleaning that up by hand is a regex session per file. This is that session, for every
+file.
+
+## Install
+
+```console
+pip install srt-vtt-clean
+```
+
+Or from a checkout, with no install step:
+
+```console
+git clone https://github.com/Gamttae/srt-vtt-clean
+PYTHONPATH=srt-vtt-clean/src python -m srt_vtt_clean talk.srt
+```
+
+Requires Python 3.9 or newer. No third-party packages.
+
+## Usage
+
+```console
+srt-vtt-clean [FILE ...] [options]
+```
+
+`FILE` may be `.srt` or `.vtt`, in any language and in UTF-8, UTF-16 or CP949
+(Korean Windows) encoding. `-` reads standard input. With several files, they are
+concatenated in order and later files are shifted so the timeline continues.
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `-f`, `--format {md,txt,srt}` | `md` | Output format. |
+| `-o`, `--output FILE` | stdout | Write here instead of stdout. |
+| `--keep-tags` | off | Keep `[Music]`, `[박수]`, `(applause)` and similar tags. |
+| `--no-dedupe` | off | Keep repeated caption lines (only tags and blank lines are cleaned). |
+| `--max-gap SEC` | `2.0` | A pause longer than this starts a new paragraph. |
+| `--max-sentences N` | `4` | Sentences per paragraph (`0` = one paragraph). |
+| `--width N` | no wrap | Wrap txt/md paragraphs at N columns. |
+| `--srt-width N` | `84` | Wrap each SRT cue at N columns. |
+| `--title TEXT` | file name | Markdown heading. |
+| `--no-summary` | off | Do not print the summary to stderr. |
+
+The summary goes to **stderr**, so `srt-vtt-clean talk.vtt > talk.txt` gives you just
+the text.
+
+### Formats
+
+`md` — timestamped Markdown, one paragraph per line, each marked with its start time:
+
+```markdown
+# demo.en
+
+**[00:02]** everyone asks me how do you keep a unity build small so the first thing is textures and audio you cut what you never load
+
+**[00:10]** that alone halves most builds numbers in the next video
+```
+
+`txt` — plain paragraphs separated by a blank line:
+
+```text
+everyone asks me how do you keep a unity build small so the first thing is textures and audio you cut what you never load
+
+that alone halves most builds numbers in the next video
+```
+
+`srt` — a clean subtitle file: one cue per sentence, no duplicated lines, no tags,
+timings still matching the original audio.
+
+```srt
+1
+00:00:02,149 --> 00:00:02,159
+everyone asks me
+
+2
+00:00:02,159 --> 00:00:04,669
+how do you keep a unity build small
+```
+
+### Examples
+
+```console
+# Readable notes from a YouTube auto-caption file
+srt-vtt-clean "how it's made.en.vtt" --title "How it's made" -o notes.md
+
+# Whisper Korean lecture, one paragraph per topic, wrapped at 90 columns
+srt-vtt-clean 강의.srt -f txt --width 90 --max-gap 3 -o 강의.txt
+
+# Clean subtitles to re-upload, keeping the original timeline
+srt-vtt-clean raw.srt -f srt -o clean.srt
+
+# Straight from Whisper, no manual step in between
+whisper talk.wav --model small --output_format srt && srt-vtt-clean talk.srt -o talk.md
+
+# Read a downloaded YouTube auto-caption file from stdin
+cat captions.en.vtt | srt-vtt-clean - -f txt
+```
+
+## What it does
+
+1. **Parse.** SRT blocks with indexes, WebVTT with `NOTE`, `STYLE` and cue settings,
+   `<c>`, `<v Speaker>` and inline `<00:00:01.000>` tags, HTML entities, BOM, CRLF,
+   `MM:SS.mmm` timestamps.
+2. **Strip noise tags.** Bracketed annotations that only describe sound — `[Music]`,
+   `[Applause]`, `[웃음소리]`, `(music)` — are removed with their whole line if nothing
+   else is left. Text that merely contains brackets, such as `See [Figure 2]`, is kept.
+3. **De-duplicate.** Each new line is matched against the end of the text built so far.
+   The longest shared run of words is dropped, so a cue that repeats the previous one
+   (YouTube) or the previous one plus a few new words (rolling captions) contributes only
+   the new words. Whole repeated cues disappear. A one-word match is ignored right after
+   a sentence ends, so `Thank you.` followed by `Thank you all so much.` keeps both.
+4. **Sentences.** Text is split on `.`, `!`, `?`, `…`, `。`, `！`, `？` while respecting
+   abbreviations (`Dr.`, `e.g.`, `Mr.`) and decimals. Each sentence inherits a slice of
+   its cue's time range, proportional to its length.
+5. **Paragraphs.** A pause longer than `--max-gap`, or `--max-sentences` sentences,
+   starts a new paragraph.
+
+## Python
+
+```python
+from srt_vtt_clean.clean import dedupe, group_paragraphs, to_sentences
+from srt_vtt_clean.parsers import parse
+from srt_vtt_clean.render import render_markdown
+
+cues = parse(open("talk.vtt", encoding="utf-8").read(), "talk.vtt")
+segments = dedupe(cues)
+sentences = to_sentences(segments)
+paragraphs = group_paragraphs(sentences, max_gap=2.0, max_sentences=4)
+print(render_markdown(paragraphs, title="talk"))
+```
+
+## Limits
+
+- De-duplication is word based. A caption that is rewritten rather than repeated (some
+  live translators) is kept as written; run with `--no-dedupe` if you see it eating
+  words.
+- Unpunctuated input cannot become real sentences. The text still joins into paragraphs,
+  but the sentence count reflects the caption fragments.
+- Times are re-sliced between sentences of a single cue, not re-aligned to the audio.
+
+## License
+
+MIT — see [LICENSE](LICENSE).
