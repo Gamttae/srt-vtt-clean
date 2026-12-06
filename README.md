@@ -43,11 +43,13 @@ file.
 
 ## Install
 
+Not on PyPI yet, so install it from this repository:
+
 ```console
-pip install srt-vtt-clean
+pip install git+https://github.com/Gamttae/srt-vtt-clean
 ```
 
-Or from a checkout, with no install step:
+Or run it from a checkout with no install step:
 
 ```console
 git clone https://github.com/Gamttae/srt-vtt-clean
