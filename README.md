@@ -243,6 +243,11 @@ voice names; pass `speakers=False` to the renderers to leave them out.
   a listed noun (`필요`, `중요`) is not treated as a sentence end, and a sentence that
   ends in a form outside the list joins the next one. Pauses do the rest of the work;
   `--pause-split` tunes how much silence counts.
+- Quoted and mid-sentence endings still look final to the list: `"괜찮습니다" 라고
+  말했습니다` splits after the quote, and `이게 문제입니다 그래서` splits before `그래서`.
+  The splitter never parses quotation or clause structure, so a cut can land one word
+  early; there is no switch to turn the ending heuristic off, so read quoted speech and
+  adjust `--pause-split` / `--max-sentences` when the paragraphs come out wrong.
 - Times are re-sliced between sentences, not re-aligned to the audio. Overlapping or
   reversed timestamps are repaired (a cue gets 0.5s, out-of-order cues are sorted) and
   reported on stderr rather than passed through silently.

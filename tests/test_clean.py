@@ -127,6 +127,23 @@ class SentenceTests(unittest.TestCase):
         self.assertEqual(len(sentences), 2)
 
 
+class KoreanHeuristicLimitTests(unittest.TestCase):
+    """Known false cuts of the ending heuristic, documented under Limits."""
+
+    def test_quoted_ending_is_cut(self):
+        sentences = to_sentences(dedupe([cue(0, 4, '오늘은 그는 "괜찮습니다" 라고 말했습니다')]))
+        self.assertEqual(
+            [sentence.text for sentence in sentences],
+            ['오늘은 그는 "괜찮습니다"', "라고 말했습니다"],
+        )
+
+    def test_ending_mid_sentence_is_cut(self):
+        sentences = to_sentences(dedupe([cue(0, 4, "그러니까 이게 문제입니다 그래서 우리가")]))
+        self.assertEqual(
+            [sentence.text for sentence in sentences], ["그러니까 이게 문제입니다", "그래서 우리가"]
+        )
+
+
 class SpeakerTests(unittest.TestCase):
     def test_speaker_reaches_segments_and_sentences(self):
         cues = [
